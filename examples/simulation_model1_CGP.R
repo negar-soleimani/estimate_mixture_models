@@ -9,7 +9,7 @@ source("scripts/main_function_seuil_CGP.R")
 set.seed(12345)
 k = 0.1
 #sigma_sq_delta <- 0.1
-sim_psi_delta <- 0.01 
+sim_psi_delta <- 2 
 sigma_sq_err <- 0.01
 sigma_sq_delta <- sigma_sq_err / k
 n_samples <- 50
@@ -42,8 +42,12 @@ for (v in 1:n_samples) {
   delta <- as.vector(rmvnorm(1, rep(0, n), Sigma_delta))
   y_1 <- balldropg(t, c(9.8, 46.46)) + rnorm(n, 0, sqrt(sigma_sq_err))  + delta
   y_obs[, v] <- y_1
-  res <- mcmc_step6(y_1, t, n_iter, init, sigma_props, mcmc_parameters,
-                    Sigma_theta, n_burnin = burn_in)
+  #res <- mcmc_step6(y_1, t, n_iter, init, sigma_props, mcmc_parameters,
+  #                  Sigma_theta, n_burnin = burn_in)
+  res <- mcmc_step6(y_1, t, n_iter, init, sigma_proposals = sigma_props,
+                    g_init=FALSE, h0_init= FALSE, sig2er_init = FALSE,
+                    alpha_init = FALSE, psi_init = FALSE, k_init = FALSE, Sigma_theta, n_burnin=1000, seuil = FALSE, s = 0.3, continue_chain = FALSE,
+                    last_delta = NULL) 
   
   g_chain[, v]     <- res$theta[, 1]
   h0_chain[, v]    <- res$theta[, 2]
