@@ -32,16 +32,17 @@ mcmc_step6 <- function(y, t, n_iter, init, sigma_proposals,
   
   loglik_chain <- numeric(total_iter)
   accept_psi <- 0
+  
   # Diagnostics for the new thresholded delta update (NA without thresholding).
   accept_delta <- rep(NA, total_iter)
   reject_delta_threshold <- rep(NA, total_iter)
   
-  if (seuil) {
-    if (length(s) != 1L || !is.finite(s) || s < 0) {
-      stop("The threshold s must be finite and non-negative.")
-    }
-    if (any(!is.finite(delta))) stop("Initial delta must be finite.")
-  }
+#  if (seuil) {
+#    if (length(s) != 1 || !is.finite(s) || s < 0) {
+#      stop("The threshold s must be finite and non-negative.")
+#    }
+#    if (any(!is.finite(delta))) stop("Initial delta must be finite.")
+#  }
   
   safe_solve <- function(M, jitter = 1e-8) {
     M <- 0.5 * (M + t(M))
@@ -53,6 +54,7 @@ mcmc_step6 <- function(y, t, n_iter, init, sigma_proposals,
   for (iter in 1:total_iter) {
     g <- theta[1]; h0 <- theta[2]; sigma_sq_err <- theta[3]
     alpha_param <- theta[4]; psi_delta <- theta[5]; k <- theta[6]
+    
     if (seuil && (!is.finite(alpha_param) || alpha_param <= 0 || alpha_param >= 1)) {
       stop("The thresholded sampler requires 0 < alpha < 1.")
     }
@@ -101,13 +103,11 @@ mcmc_step6 <- function(y, t, n_iter, init, sigma_proposals,
     
     if (seuil) {
       # Joint observation-allocation log density, conditional on the old delta.
-      # The original recording point (after zeta, before delta) is retained.
       log_likelihood <- sum(ifelse(
         zeta == 1,
         dnorm(y, mean1, sqrt(sigma_sq_err), log = TRUE),
         dnorm(y, mean2, sqrt(sigma_sq_err), log = TRUE)
-      )) + sum(zeta == 1 & abs(delta) > s) * log(alpha_param) +
-        sum(zeta == 2) * log1p(-alpha_param)
+      )) + sum(zeta == 1 & abs(delta) > s) * log(alpha_param) + sum(zeta == 2) * log1p(-alpha_param)
     } else {
       log_likelihood <- sum(ifelse(
         zeta == 1,
@@ -125,8 +125,8 @@ mcmc_step6 <- function(y, t, n_iter, init, sigma_proposals,
       Sigma_delta_ymym <- sigma_sq_err * diag(length(zeta_2_indices)) +
         Sigma_delta[zeta_2_indices, zeta_2_indices, drop = FALSE]
       Sigma_delta_ym <- Sigma_delta[, zeta_2_indices, drop = FALSE]
-      # For the independence MH update, the proposal must be the exact
-      # Gaussian component of the target (Equation 6): no added jitter.
+      # independence MH update, the proposal is
+      # Gaussian component of the target (Equation 6).
       if (seuil) {
         Sigma_inv <- chol2inv(chol(Sigma_delta_ymym))
       } else {
@@ -137,12 +137,9 @@ mcmc_step6 <- function(y, t, n_iter, init, sigma_proposals,
       # for scenario II
       #Sigma_delta_hat <- Sigma_delta_hat + 1e-8 * diag(n)
       if (seuil) {
-        # Symmetrize only to remove floating-point asymmetry, not to change
-        # the covariance. Stop if it is not positive definite.
-        Sigma_delta_hat <- 0.5 * (Sigma_delta_hat + t(Sigma_delta_hat))
+        #Sigma_delta_hat <- 0.5 * (Sigma_delta_hat + t(Sigma_delta_hat))
         chol(Sigma_delta_hat)
-        delta_prop <- as.vector(rmvnorm(1, mean = as.vector(mu_delta_hat),
-                                        sigma = Sigma_delta_hat, method = "chol"))
+        delta_prop <- as.vector(rmvnorm(1, mean = as.vector(mu_delta_hat), sigma = Sigma_delta_hat, method = "chol"))
       } else {
         delta <- as.vector(rmvnorm(1, mean = mu_delta_hat, sigma = Sigma_delta_hat))
       }
@@ -150,16 +147,13 @@ mcmc_step6 <- function(y, t, n_iter, init, sigma_proposals,
       if (seuil) {
         # m = 0: the Gaussian component is the GP prior, not the target.
         chol(Sigma_delta)
-        delta_prop <- as.vector(rmvnorm(1, rep(0, n), sigma = Sigma_delta,
-                                        method = "chol"))
+        delta_prop <- as.vector(rmvnorm(1, rep(0, n), sigma = Sigma_delta, method = "chol"))
       } else {
         delta = as.vector(rmvnorm(1, rep(0, n), sigma = Sigma_delta))
       }
     }
     
     if (seuil) {
-      # Independence Metropolis-Hastings step (Reviewer 1, Comment 2).
-      # R uses zeta = 1 for M0 and zeta = 2 for M1.
       if (any(zeta == 2 & abs(delta) <= s)) {
         stop("Current delta is incompatible with the updated zeta.")
       }
@@ -406,13 +400,11 @@ mcmc_step6 <- function(y, t, n_iter, init, sigma_proposals,
     accept_delta <- accept_delta[keep_indices]
     reject_delta_threshold <- reject_delta_threshold[keep_indices]
     
-    # Adjust acceptance rate calculation for post-burn-in period only
     cat("Acceptance rate for psi_delta:", round(accept_psi / total_iter, 4), "\n")
   } else {
     cat("Acceptance rate for psi_delta:", round(accept_psi / n_iter, 4), "\n")
   }
   accept_rate_psi <- accept_psi / total_iter
-  # Delta acceptance diagnostics refer to retained iterations only.
   accept_rate_delta <- if (seuil) mean(accept_delta) else NA_real_
   reject_rate_delta_threshold <- if (seuil) mean(reject_delta_threshold) else NA_real_
   if (seuil) {
