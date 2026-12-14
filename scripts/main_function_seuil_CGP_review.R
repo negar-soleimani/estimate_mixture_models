@@ -419,3 +419,105 @@ mcmc_step6 <- function(y, t, n_iter, init, sigma_proposals,
               accept_delta = accept_delta,
               reject_delta_threshold = reject_delta_threshold))
 }
+
+##############################
+
+library(coda)
+library(mvtnorm)
+
+source("physics_model.R")
+source("helper_function_CGP.R")
+source("main_function_seuil_CGP.R")
+mcmc_step6_original <- mcmc_step6
+source("main_function_seuil_CGP_review.R")
+
+# Keep the original time scaling and parameter naming.
+t_min <- 0
+t_range <- 1
+s <- 0.3
+init <- c(9.8, 46.45, 0.04, 0.5, 0.2, 0.1)
+sigma_props <- c(NA, NA, NA, NA, 0.1, NA)
+
+t <- seq(0, 1, length.out = 8)
+y <- balldropg(t, init[1:2]) + c(0.01, -0.05, 0.08, 0.02, 0.35, 0.5, 0.55, 0.6)
+
+run_test <- function(fun, seuil, s, n_iter = 1000, n_burnin = 0,
+                     alpha_init = TRUE, continue_chain = FALSE, last_delta = NULL) {
+  fun(y = y, t = t, n_iter = n_iter, init = init,
+      sigma_proposals = sigma_props,
+      g_init = TRUE, h0_init = TRUE, sig2er_init = TRUE,
+      alpha_init = alpha_init, psi_init = TRUE, k_init = TRUE,
+      Sigma_theta = diag(2), n_burnin = n_burnin,
+      seuil = seuil, s = s, continue_chain = continue_chain,
+      last_delta = last_delta)
+}
+
+# Test 1: the non-thresholded branch must preserve the original outputs.
+set.seed(12345)
+res_old <- run_test(mcmc_step6_original, FALSE, s)
+set.seed(12345)
+res_new <- run_test(mcmc_step6, FALSE, s)
+stopifnot(identical(res_old, res_new[names(res_old)]))
+cat("Test 1: unchanged non-thresholded outputs: PASS\n")
+
+# Test 2: support, retained-state behavior and acceptance diagnostics.
+set.seed(12345)
+res_old_threshold <- run_test(mcmc_step6_original, TRUE, s, alpha_init = FALSE)
+set.seed(12345)
+res_new_threshold <- run_test(mcmc_step6, TRUE, s, alpha_init = FALSE)
+violations_old <- sum(res_old_threshold$zeta == 2 & abs(res_old_threshold$delta) <= s)
+violations_new <- sum(res_new_threshold$zeta == 2 & abs(res_new_threshold$delta) <= s)
+stopifnot(violations_new == 0)
+previous_delta <- rbind(rep(0, length(y)), head(res_new_threshold$delta, -1))
+rejected <- !res_new_threshold$accept_delta
+stopifnot(all(res_new_threshold$delta[rejected, , drop = FALSE] ==
+                previous_delta[rejected, , drop = FALSE]))
+stopifnot(all(!res_new_threshold$accept_delta[res_new_threshold$reject_delta_threshold]))
+stopifnot(res_new_threshold$accept_rate_delta == mean(res_new_threshold$accept_delta))
+cat("Old threshold violations (coordinate count):", violations_old, "\n")
+cat("Corrected threshold violations:", violations_new, "\n")
+cat("Test 2: threshold support and rejection handling: PASS\n")
+
+# Test 3: with a zero threshold, continuous nonzero proposals have acceptance 1.
+# Initialization at exactly zero is a boundary exception for the allocation step.
+# The first delta proposal is tested separately because the old count is then zero.
+set.seed(12345)
+res_zero <- run_test(mcmc_step6, TRUE, 0, continue_chain = TRUE,
+                     last_delta = rep(0.4, length(y)))
+stopifnot(all(res_zero$accept_delta), !any(res_zero$reject_delta_threshold))
+cat("Test 3: s = 0 with nonzero initial delta: PASS\n")
+
+# Test 4: n=1 exact posterior by numerical integration, fixed parameters.
+# Same example as check_delta_math.py; only allocations and delta are sampled.
+t <- 0.25
+y <- balldropg(t, init[1:2]) + 0.4
+f_theta <- balldropg(t, init[1:2])
+sd_err <- sqrt(init[3])
+sd_delta <- sqrt(init[3] / init[6])
+alpha_param <- init[4]
+f0 <- function(u) dnorm(u, 0, sd_delta) * dnorm(y, f_theta, sd_err) *
+  ifelse(abs(u) > s, alpha_param, 1)
+f1 <- function(u) dnorm(u, 0, sd_delta) * dnorm(y, f_theta + u, sd_err) *
+  (1 - alpha_param) * (abs(u) > s)
+int <- function(fun) {
+  integrate(fun, -Inf, -s, rel.tol = 1e-10)$value +
+    integrate(fun, -s, s, rel.tol = 1e-10)$value +
+    integrate(fun, s, Inf, rel.tol = 1e-10)$value
+}
+normalizer <- int(function(u) f0(u) + f1(u))
+exact <- c(P_M1 = int(f1) / normalizer,
+           mean_delta = int(function(u) u * (f0(u) + f1(u))) / normalizer,
+           P_above_s = int(function(u) (abs(u) > s) * (f0(u) + f1(u))) / normalizer)
+set.seed(12345)
+res <- run_test(mcmc_step6, TRUE, s, n_iter = 30000, n_burnin = 2000)
+estimate <- c(P_M1 = mean(res$zeta == 2), mean_delta = mean(res$delta),
+              P_above_s = mean(abs(res$delta) > s))
+print(round(rbind(exact, estimate), 5))
+stopifnot(sum(res$zeta == 2 & abs(res$delta) <= s) == 0)
+# A loose Monte Carlo tolerance for this smoke test, not a proof of convergence.
+stopifnot(max(abs(exact - estimate)) < 0.04)
+cat("Test 4: one-dimensional posterior benchmark: PASS\n")
+cat("All controlled R tests passed. Full-model diagnostics remain necessary.\n")
+
+
+
